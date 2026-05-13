@@ -1,0 +1,34 @@
+PORT=5000
+NODE_ENV=development
+
+# ─── MongoDB ─────────────────────────────────────────────────
+# Replace with your Atlas connection string
+# Get it from: MongoDB Atlas → Connect → Drivers
+MONGODB_URL=mongodb+srv://<user>:<password>@cluster0.xxxxx.mongodb.net/<dbname>?retryWrites=true&w=majority
+
+# ─── JWT ─────────────────────────────────────────────────────
+# Generate with: node -e "console.log(require('crypto').randomBytes(64).toString('hex'))"
+JWT_SECRET=REPLACE_WITH_LONG_RANDOM_STRING
+
+# ─── CORS ────────────────────────────────────────────────────
+FRONTEND_URL=http://localhost:3000
+
+# ─── Cloudinary ──────────────────────────────────────────────
+# Get from: cloudinary.com → Settings → API Keys
+CLOUDINARY_CLOUD_NAME=REPLACE_ME
+CLOUDINARY_API_KEY=REPLACE_ME
+CLOUDINARY_API_SECRET=REPLACE_ME
+
+# ─── Razorpay ────────────────────────────────────────────────
+# Get from: dashboard.razorpay.com → Settings → API Keys
+RAZORPAY_KEY_ID=REPLACE_ME
+RAZORPAY_SECRET=REPLACE_ME
+
+# ─── Email ───────────────────────────────────────────────────
+# Gmail App Password: myaccount.google.com → Security → App Passwords
+MAIL_HOST=smtp.gmail.com
+MAIL_USER=your_email@gmail.com
+MAIL_PASS=xxxx xxxx xxxx xxxx
+
+# ─── Logging ─────────────────────────────────────────────────
+LOG_LEVEL=DEBUG

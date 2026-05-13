@@ -1,0 +1,31 @@
+# ─── Environment files (NEVER commit these) ──────────────────
+.env
+.env.local
+.env.development
+.env.production
+Backend/.env
+Frontend/.env
+
+# ─── Junk / accidental files ─────────────────────────────────
+*.patch.js
+logs/*.log
+!logs/.gitkeep
+*.log
+
+# ─── Node ────────────────────────────────────────────────────
+node_modules/
+Backend/node_modules/
+Frontend/node_modules/
+
+# ─── Build output ────────────────────────────────────────────
+Frontend/build/
+dist/
+
+# ─── OS / editor ─────────────────────────────────────────────
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# ─── Temp upload files ───────────────────────────────────────
+/tmp/

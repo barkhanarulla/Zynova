@@ -1,0 +1,364 @@
+name: CI/CD Pipeline
+
+on:
+  push:
+    branches: [main, develop]
+  pull_request:
+    branches: [main, develop]
+
+env:
+  REGISTRY: ghcr.io
+  BACKEND_IMAGE: ${{ github.repository }}/zynova-backend
+  FRONTEND_IMAGE: ${{ github.repository }}/zynova-frontend
+
+jobs:
+  # ─── Code Quality & Testing ──────────────────────────────────────────────────
+
+  backend-lint:
+    name: Backend - Lint & Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: Backend/package-lock.json
+
+      - name: Install dependencies
+        run: cd Backend && npm ci
+
+      - name: Run ESLint
+        run: cd Backend && npm run lint
+
+      - name: Check code formatting
+        run: cd Backend && npm run lint -- --fix && git diff --exit-code
+
+  backend-test:
+    name: Backend - Unit Tests
+    runs-on: ubuntu-latest
+    needs: backend-lint
+    services:
+      mongodb:
+        image: mongo:7.0-alpine
+        options: >-
+          --health-cmd mongosh
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+        ports:
+          - 27017:27017
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: Backend/package-lock.json
+
+      - name: Install dependencies
+        run: cd Backend && npm ci
+
+      - name: Run tests
+        run: cd Backend && npm test
+        env:
+          MONGODB_URL: mongodb://localhost:27017/zynova_test
+          JWT_SECRET: test_secret_min_32_characters_long
+
+      - name: Upload coverage reports
+        uses: codecov/codecov-action@v3
+        if: always()
+        with:
+          files: ./Backend/coverage/coverage-final.json
+          flags: backend
+          fail_ci_if_error: false
+
+  frontend-lint:
+    name: Frontend - Lint & Format
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: Frontend/package-lock.json
+
+      - name: Install dependencies
+        run: cd Frontend && npm ci
+
+      - name: Run ESLint
+        run: cd Frontend && npm run lint
+
+  frontend-build:
+    name: Frontend - Build
+    runs-on: ubuntu-latest
+    needs: frontend-lint
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '18'
+          cache: 'npm'
+          cache-dependency-path: Frontend/package-lock.json
+
+      - name: Install dependencies
+        run: cd Frontend && npm ci
+
+      - name: Build production
+        run: cd Frontend && npm run build
+        env:
+          REACT_APP_API_URL: https://api.yourdomain.com
+          CI: false
+
+      - name: Check build size
+        run: |
+          BUILD_SIZE=$(du -sh Frontend/build | cut -f1)
+          echo "Build size: $BUILD_SIZE"
+          if [ $(du -s Frontend/build | awk '{print $1}') -gt 5242880 ]; then
+            echo "❌ Build exceeds 5MB limit"
+            exit 1
+          fi
+
+      - name: Upload build artifact
+        uses: actions/upload-artifact@v3
+        with:
+          name: frontend-build
+          path: Frontend/build
+
+  # ─── Security Checks ────────────────────────────────────────────────────────
+
+  security-audit:
+    name: Security - Dependency Audit
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run npm audit
+        run: |
+          cd Backend && npm audit --audit-level=moderate || exit 1
+          cd ../Frontend && npm audit --audit-level=moderate || exit 1
+
+  dependency-check:
+    name: Security - SAST (Snyk)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Run Snyk
+        uses: snyk/actions/node@master
+        env:
+          SNYK_TOKEN: ${{ secrets.SNYK_TOKEN }}
+        if: env.SNYK_TOKEN != ''
+
+  # ─── Docker Build & Push ────────────────────────────────────────────────────
+
+  build-backend:
+    name: Build - Backend Docker Image
+    runs-on: ubuntu-latest
+    needs: [backend-lint, backend-test]
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.BACKEND_IMAGE }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: ./Backend
+          file: ./Dockerfile-backend
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.BACKEND_IMAGE }}:buildcache
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.BACKEND_IMAGE }}:buildcache,mode=max
+
+  build-frontend:
+    name: Build - Frontend Docker Image
+    runs-on: ubuntu-latest
+    needs: [frontend-lint, frontend-build]
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop'
+    permissions:
+      contents: read
+      packages: write
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to Container Registry
+        uses: docker/login-action@v3
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Extract metadata
+        id: meta
+        uses: docker/metadata-action@v5
+        with:
+          images: ${{ env.REGISTRY }}/${{ env.FRONTEND_IMAGE }}
+          tags: |
+            type=ref,event=branch
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=sha
+
+      - name: Build and push
+        uses: docker/build-push-action@v5
+        with:
+          context: .
+          file: ./Dockerfile-frontend
+          push: true
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
+          cache-from: type=registry,ref=${{ env.REGISTRY }}/${{ env.FRONTEND_IMAGE }}:buildcache
+          cache-to: type=registry,ref=${{ env.REGISTRY }}/${{ env.FRONTEND_IMAGE }}:buildcache,mode=max
+
+  # ─── Deployment ─────────────────────────────────────────────────────────────
+
+  deploy-staging:
+    name: Deploy - Staging Environment
+    runs-on: ubuntu-latest
+    needs: [build-backend, build-frontend]
+    if: github.ref == 'refs/heads/develop'
+    environment:
+      name: staging
+      url: https://staging.yourdomain.com
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Deploy to staging
+        run: |
+          echo "Deploying to staging environment..."
+          # Add your deployment commands here
+          # Example: kubectl apply -f k8s/staging/
+          # Or: docker-compose -f docker-compose.staging.yml up -d
+
+      - name: Health check
+        run: |
+          sleep 10
+          curl -f https://staging.yourdomain.com/health || exit 1
+
+  deploy-production:
+    name: Deploy - Production Environment
+    runs-on: ubuntu-latest
+    needs: [build-backend, build-frontend]
+    if: github.ref == 'refs/heads/main'
+    environment:
+      name: production
+      url: https://yourdomain.com
+    concurrency:
+      group: production-deployment
+      cancel-in-progress: false
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Create deployment
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const deployment = await github.rest.repos.createDeployment({
+              owner: context.repo.owner,
+              repo: context.repo.repo,
+              ref: context.ref,
+              environment: 'production',
+              required_contexts: [],
+              auto_merge: false,
+            });
+            console.log('Deployment created:', deployment.data.id);
+
+      - name: Deploy to production
+        run: |
+          echo "🚀 Deploying to production..."
+          # Add your production deployment commands here
+          # Example: kubectl apply -f k8s/production/
+          # Or: ssh deploy@prod-server "cd /app && docker-compose pull && docker-compose up -d"
+
+      - name: Health check
+        run: |
+          sleep 15
+          curl -f https://yourdomain.com/health || exit 1
+          curl -f https://api.yourdomain.com/health || exit 1
+
+      - name: Smoke tests
+        run: |
+          # Run critical smoke tests
+          npm run test:smoke
+        if: false  # Enable after setting up smoke tests
+
+      - name: Notify team
+        if: success()
+        run: |
+          echo "✅ Production deployment successful!"
+          # Add Slack/Discord notification here
+
+      - name: Rollback on failure
+        if: failure()
+        run: |
+          echo "❌ Deployment failed! Rolling back..."
+          # Add rollback commands here
+
+  # ─── Notification ──────────────────────────────────────────────────────────
+
+  notify:
+    name: Notifications
+    runs-on: ubuntu-latest
+    needs: [backend-test, frontend-build]
+    if: always()
+    steps:
+      - name: Notify Slack
+        if: failure()
+        uses: slackapi/slack-github-action@v1.24.0
+        with:
+          webhook-url: ${{ secrets.SLACK_WEBHOOK }}
+          payload: |
+            {
+              "text": "⚠️ CI/CD Pipeline Failed",
+              "blocks": [
+                {
+                  "type": "section",
+                  "text": {
+                    "type": "mrkdwn",
+                    "text": "*Repository:* ${{ github.repository }}\n*Branch:* ${{ github.ref }}\n*Status:* FAILED"
+                  }
+                }
+              ]
+            }
